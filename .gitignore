@@ -50,6 +50,9 @@ data/raw/*.csv
 .ipynb_checkpoints
 *.ipynb
 
+# Streamlit
+.streamlit/
+
 # Environment variables
 .env
 .env.local

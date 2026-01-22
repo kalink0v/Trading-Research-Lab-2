@@ -17,9 +17,14 @@ Trading-Research-Lab-2/
 │   ├── stats.py            # Day-by-day statistics and win/loss analysis
 │   ├── stats_viz.py        # Visualization utilities
 │   └── visualizer.py      # Additional visualization tools
+├── ui/
+│   ├── app.py              # Streamlit web UI dashboard
+│   ├── run_ui.bat          # Windows launcher script
+│   └── run_ui.sh           # Linux/Mac launcher script
 ├── data/
 │   ├── raw/                # Raw CSV data files
 │   └── processed/          # Generated metrics and reports
+├── requirements.txt         # Python dependencies
 └── test_*.py               # Test scripts for IB connection and historical data
 
 ```
@@ -68,7 +73,7 @@ Trading-Research-Lab-2/
 
 1. Install dependencies:
 ```bash
-pip install ib_insync pandas matplotlib plotly
+pip install -r requirements.txt
 ```
 
 2. Configure IB connection in `ib/ib_data_fetcher.py`:
@@ -89,6 +94,55 @@ python main.py
 cd analysis
 python stats.py
 ```
+
+## Web UI Dashboard
+
+The project includes an interactive Streamlit dashboard for visualizing results and adjusting trading parameters.
+
+### Launch the UI:
+
+**Windows:**
+```bash
+ui\run_ui.bat
+```
+
+**Linux/Mac:**
+```bash
+chmod +x ui/run_ui.sh
+./ui/run_ui.sh
+```
+
+**Or directly:**
+```bash
+streamlit run ui/app.py
+```
+
+### UI Features:
+
+- **Interactive Visualizations**: View all trading metrics in interactive charts
+  - Cumulative P&L / Equity Curve
+  - Daily Net P&L
+  - Wins vs Losses per day
+  - Average Winner vs Average Loser
+  - Individual Trade P&L Scatter
+  - Exit Reason Distribution
+  - Stop Loss Analysis
+
+- **Adjustable Parameters**:
+  - **Stop Loss Percentage**: Adjust the stop loss threshold (default: 200%)
+  - **Position Value**: Set dollar value per position (default: $500)
+  - **Profit Target**: Optional profit target percentage
+
+- **Real-time Recalculation**: Click "Recalculate Trades" to see how parameter changes affect your strategy performance
+
+- **Data Export**: Download updated trades and statistics as CSV files
+
+- **Summary Statistics**: View key metrics including:
+  - Total trades, wins, losses
+  - Win rate
+  - Total P&L
+  - Average winner/loser
+  - BATS ratio
 
 ## Notes
 
