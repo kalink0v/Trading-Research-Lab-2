@@ -53,15 +53,27 @@ def compute_exit_flags(df: pd.DataFrame, stop_loss_pct=STOP_LOSS_PCT, profit_tar
     """
     df = df.copy()
 
-    # STOP LOSS: short trades
-    df["hit_stop_loss"] = (df["high"] - df["alert_price"]) / df["alert_price"] * 100 >= stop_loss_pct
+    # Use premarket extremes if available (so stops can trigger in premarket too)
+    high_cols = [c for c in ["high", "premarket_high"] if c in df.columns]
+    low_cols = [c for c in ["low", "premarket_low"] if c in df.columns]
+
+    if not high_cols:
+        raise KeyError("compute_exit_flags requires at least a 'high' column (and optionally 'premarket_high').")
+    if not low_cols:
+        raise KeyError("compute_exit_flags requires at least a 'low' column (and optionally 'premarket_low').")
+
+    df["effective_high"] = df[high_cols].max(axis=1, skipna=True)
+    df["effective_low"] = df[low_cols].min(axis=1, skipna=True)
+
+    # STOP LOSS: short trades (trigger if price moves against us)
+    df["hit_stop_loss"] = (df["effective_high"] - df["alert_price"]) / df["alert_price"] * 100 >= stop_loss_pct
 
     # STOP PRICE
     df["stop_price"] = df["alert_price"] * (1 + stop_loss_pct/100)
 
     # PROFIT TARGET: optional
     if profit_target_pct is not None:
-        df["hit_profit_target"] = (df["alert_price"] - df["low"]) / df["alert_price"] * 100 >= profit_target_pct
+        df["hit_profit_target"] = (df["alert_price"] - df["effective_low"]) / df["alert_price"] * 100 >= profit_target_pct
         df["target_price"] = df["alert_price"] * (1 - profit_target_pct/100)
     else:
         df["hit_profit_target"] = False

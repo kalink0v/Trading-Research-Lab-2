@@ -22,6 +22,7 @@ from analysis.stats import compute_trade_flags, compute_daily_stats
 # CONFIG
 # =========================
 DATA_DIR = BASE_DIR / "data" / "processed"
+RAW_DIR = BASE_DIR / "data" / "raw"
 INPUTS_DIR = BASE_DIR / "inputs"
 
 # Default file paths
@@ -38,6 +39,45 @@ def get_latest_metrics_file():
     if not metrics_files:
         return None
     return max(metrics_files, key=lambda x: x.stat().st_mtime)
+
+@st.cache_data(show_spinner=False)
+def list_raw_files() -> pd.DataFrame:
+    """
+    Returns DataFrame with columns: ticker, date, path
+    Based on filenames like: TICKER_YYYY-MM-DD.csv
+    """
+    rows = []
+    if not RAW_DIR.exists():
+        return pd.DataFrame(columns=["ticker", "date", "path"])
+
+    for p in RAW_DIR.glob("*.csv"):
+        name = p.stem  # e.g., IVF_2026-01-20
+        if "_" not in name:
+            continue
+        ticker, date_str = name.split("_", 1)
+        # basic validation
+        if not ticker or not date_str:
+            continue
+        rows.append({"ticker": ticker.upper(), "date": date_str, "path": str(p)})
+
+    df = pd.DataFrame(rows)
+    if df.empty:
+        return df
+    return df.sort_values(["ticker", "date"], ascending=[True, False]).reset_index(drop=True)
+
+@st.cache_data(show_spinner=False)
+def load_raw_bars(raw_path: str) -> pd.DataFrame:
+    """
+    Load raw OHLCV bars saved by the IB fetcher.
+    Expected columns: date, open, high, low, close, volume, average, barCount
+    """
+    df = pd.read_csv(raw_path)
+    if "date" in df.columns:
+        df["date"] = pd.to_datetime(df["date"], errors="coerce")
+    for c in ["open", "high", "low", "close", "volume"]:
+        if c in df.columns:
+            df[c] = pd.to_numeric(df[c], errors="coerce")
+    return df.dropna(subset=["date"])
 
 def recalculate_trades(metrics_df, stop_loss_pct, position_value, profit_target_pct=None):
     """Recalculate trades with new parameters"""
@@ -369,6 +409,116 @@ with tab7:
         st.plotly_chart(charts['stop_close'], use_container_width=True)
     else:
         st.info("Stop loss analysis data not available")
+
+# =========================
+# PER-TICKER SECTION (RAW BARS + STATS)
+# =========================
+
+st.header("📌 Per-Ticker Charts + Stats")
+
+raw_index = list_raw_files()
+tickers_available = sorted(trades_df["ticker"].dropna().unique().tolist())
+
+if not tickers_available:
+    st.info("No tickers available in the current dataset.")
+else:
+    col_left, col_right = st.columns([1, 2])
+
+    with col_left:
+        selected_ticker = st.selectbox("Ticker", tickers_available, index=0)
+
+        # Prefer dates from raw files for the selected ticker; fall back to trade dates
+        raw_dates = []
+        if not raw_index.empty:
+            raw_dates = raw_index.loc[raw_index["ticker"] == selected_ticker, "date"].tolist()
+
+        trade_dates = (
+            trades_df.loc[trades_df["ticker"] == selected_ticker, "date"]
+            .dropna()
+            .astype(str)
+            .tolist()
+        )
+
+        date_options = raw_dates if raw_dates else sorted(set(trade_dates), reverse=True)
+        selected_date = st.selectbox("Date", date_options, index=0) if date_options else None
+
+        st.caption("Uses `data/raw/TICKER_YYYY-MM-DD.csv` when available.")
+
+    # Per-ticker stats (from trades_df)
+    ticker_trades = trades_df.loc[trades_df["ticker"] == selected_ticker].copy()
+    ticker_trades["exit_pl"] = pd.to_numeric(ticker_trades["exit_pl"], errors="coerce")
+
+    total_t = len(ticker_trades)
+    wins_t = int((ticker_trades["exit_pl"] > 0).sum())
+    losses_t = int((ticker_trades["exit_pl"] < 0).sum())
+    win_rate_t = (wins_t / total_t * 100) if total_t else 0.0
+    total_pl_t = float(ticker_trades["exit_pl"].sum()) if total_t else 0.0
+    avg_win_t = float(ticker_trades.loc[ticker_trades["exit_pl"] > 0, "exit_pl"].mean()) if wins_t else 0.0
+    avg_loss_t = float(ticker_trades.loc[ticker_trades["exit_pl"] < 0, "exit_pl"].mean()) if losses_t else 0.0
+    stop_hits_t = int((ticker_trades.get("exit_reason") == "stop_loss").sum()) if "exit_reason" in ticker_trades.columns else 0
+
+    with col_right:
+        s1, s2, s3, s4, s5 = st.columns(5)
+        s1.metric("Trades", f"{total_t:,}")
+        s2.metric("Win Rate", f"{win_rate_t:.1f}%")
+        s3.metric("Total P&L", f"${total_pl_t:,.2f}")
+        s4.metric("Avg Win / Avg Loss", f"${avg_win_t:,.2f} / ${avg_loss_t:,.2f}")
+        s5.metric("Stop Hits", f"{stop_hits_t:,}")
+
+        # Bar chart of trade PnL per day for this ticker
+        if total_t:
+            pnl_by_day = ticker_trades.copy()
+            pnl_by_day["date"] = pd.to_datetime(pnl_by_day["date"], errors="coerce")
+            pnl_by_day = pnl_by_day.dropna(subset=["date"])
+            pnl_by_day = pnl_by_day.groupby(pnl_by_day["date"].dt.date)["exit_pl"].sum().reset_index()
+            pnl_by_day.rename(columns={"exit_pl": "net_pl"}, inplace=True)
+
+            fig_ticker_bar = px.bar(
+                pnl_by_day,
+                x="date",
+                y="net_pl",
+                title=f"{selected_ticker}: Daily Net P&L",
+                labels={"net_pl": "Net P&L ($)", "date": "Date"},
+                color="net_pl",
+                color_continuous_scale=["red", "white", "green"],
+            )
+            st.plotly_chart(fig_ticker_bar, use_container_width=True)
+        else:
+            st.info("No trades found for this ticker in the current trades dataset.")
+
+        # Raw bars chart (candlesticks)
+        if selected_date and not raw_index.empty:
+            match = raw_index[(raw_index["ticker"] == selected_ticker) & (raw_index["date"] == selected_date)]
+            if not match.empty:
+                raw_path = match.iloc[0]["path"]
+                raw_df = load_raw_bars(raw_path)
+                if {"open", "high", "low", "close"}.issubset(raw_df.columns):
+                    fig_candle = go.Figure(
+                        data=[
+                            go.Candlestick(
+                                x=raw_df["date"],
+                                open=raw_df["open"],
+                                high=raw_df["high"],
+                                low=raw_df["low"],
+                                close=raw_df["close"],
+                                name="OHLC",
+                            )
+                        ]
+                    )
+                    fig_candle.update_layout(
+                        title=f"{selected_ticker} {selected_date} (Premarket + RTH) - 5m Candles",
+                        xaxis_title="Time",
+                        yaxis_title="Price",
+                        xaxis_rangeslider_visible=False,
+                        height=500,
+                    )
+                    st.plotly_chart(fig_candle, use_container_width=True)
+                else:
+                    st.warning(f"Raw file is missing OHLC columns: `{Path(raw_path).name}`")
+            else:
+                st.info("No raw file found for the selected ticker/date.")
+        else:
+            st.info("No raw files found under `data/raw/`.")
 
 # Data tables
 st.header("📋 Data Tables")
