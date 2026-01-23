@@ -1,4 +1,4 @@
-from ib_data_fetcher import fetch_alerts, fetch_full_day_bars, disconnect_ib
+from ib_data_fetcher import fetch_alerts, fetch_or_load_bars, disconnect_ib
 from metrics_calculator import process_alerts
 import os
 from datetime import datetime
@@ -8,7 +8,9 @@ OUTPUT_DIR = '../data/processed'
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 alerts = fetch_alerts(ALERTS_FILE)
-metrics_df = process_alerts(alerts, fetch_full_day_bars)
+
+# Use cached raw data when available; only hit IB for new alerts
+metrics_df = process_alerts(alerts, fetch_or_load_bars)
 
 # Save
 timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')

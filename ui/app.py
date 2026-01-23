@@ -14,7 +14,7 @@ from datetime import datetime
 BASE_DIR = Path(__file__).parent.parent
 sys.path.insert(0, str(BASE_DIR))
 
-# Import functions
+# Import functions (lazy-load IB imports to avoid event loop issues)
 from ib.trades_report import compute_exit_flags
 from analysis.stats import compute_trade_flags, compute_daily_stats
 
@@ -24,6 +24,7 @@ from analysis.stats import compute_trade_flags, compute_daily_stats
 DATA_DIR = BASE_DIR / "data" / "processed"
 RAW_DIR = BASE_DIR / "data" / "raw"
 INPUTS_DIR = BASE_DIR / "inputs"
+ALERTS_FILE = INPUTS_DIR / "alerts.csv"
 
 # Default file paths
 DEFAULT_METRICS_FILE = DATA_DIR / "metrics_20260122_152126.csv"
@@ -39,6 +40,80 @@ def get_latest_metrics_file():
     if not metrics_files:
         return None
     return max(metrics_files, key=lambda x: x.stat().st_mtime)
+
+
+def load_alerts() -> pd.DataFrame:
+    """
+    Load alerts from inputs/alerts.csv.
+    Columns: date, ticker, alert_price
+    """
+    if not ALERTS_FILE.exists():
+        return pd.DataFrame(columns=["date", "ticker", "alert_price"])
+    df = pd.read_csv(ALERTS_FILE)
+    return df
+
+
+def save_alerts(df: pd.DataFrame) -> None:
+    """
+    Persist alerts back to CSV, sorted by date desc then ticker.
+    """
+    if not {"date", "ticker", "alert_price"}.issubset(df.columns):
+        raise ValueError("alerts DataFrame must contain date, ticker, alert_price columns")
+    df_sorted = df.copy()
+    # Ensure date is string YYYY-MM-DD for consistency
+    df_sorted["date"] = pd.to_datetime(df_sorted["date"]).dt.strftime("%Y-%m-%d")
+    df_sorted = df_sorted.sort_values(["date", "ticker"], ascending=[False, True])
+    ALERTS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    df_sorted.to_csv(ALERTS_FILE, index=False)
+
+
+def run_ib_pipeline(alerts_path: Path) -> tuple[pd.DataFrame, Path] | tuple[None, None]:
+    """
+    Run the IB data + metrics pipeline for all alerts in alerts.csv.
+    Uses fetch_or_load_bars, so only alerts without existing raw files will hit IB.
+    
+    Lazy-loads IB imports to avoid event loop issues with Streamlit.
+
+    Returns (metrics_df, output_path) or (None, None) if no alerts.
+    """
+    # Lazy import IB modules to avoid event loop issues on module load
+    import asyncio
+    import threading
+    
+    # Ensure we have an event loop in this thread (needed for ib_insync)
+    try:
+        loop = asyncio.get_event_loop()
+        if loop.is_closed():
+            raise RuntimeError("Loop is closed")
+    except RuntimeError:
+        # Create new event loop for this thread
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+    
+    # Now import IB modules (they will use the event loop we just set up)
+    from ib.ib_data_fetcher import fetch_alerts, fetch_or_load_bars, disconnect_ib
+    from ib.metrics_calculator import process_alerts
+    
+    try:
+        alerts = fetch_alerts(str(alerts_path))
+        if not alerts:
+            return None, None
+
+        metrics_df = process_alerts(alerts, fetch_or_load_bars)
+
+        # Save timestamped metrics file (same pattern as ib/main.py)
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        out_path = DATA_DIR / f"metrics_{timestamp}.csv"
+        metrics_df.to_csv(out_path, index=False)
+
+        return metrics_df, out_path
+    finally:
+        # Always disconnect IB to clean up
+        try:
+            disconnect_ib()
+        except:
+            pass  # Ignore errors if not connected
 
 @st.cache_data(show_spinner=False)
 def list_raw_files() -> pd.DataFrame:
@@ -249,29 +324,112 @@ st.set_page_config(
 
 st.title("📈 Trading Strategy Backtesting Dashboard")
 
+# =========================
+# Alerts Management
+# =========================
+
+st.header("📝 Alerts (inputs/alerts.csv)")
+
+alerts_df = load_alerts()
+
+if alerts_df.empty:
+    st.info("No alerts found yet. Use the form below to add new alerts.")
+else:
+    st.dataframe(
+        alerts_df.sort_values(["date", "ticker"], ascending=[False, True]),
+        use_container_width=True,
+        hide_index=True,
+    )
+
+with st.expander("Add new alert"):
+    with st.form("add_alert_form", clear_on_submit=True):
+        col_a1, col_a2, col_a3 = st.columns(3)
+        with col_a1:
+            new_date = st.date_input("Date", datetime.today())
+        with col_a2:
+            new_ticker = st.text_input("Ticker", placeholder="e.g. IVF").upper().strip()
+        with col_a3:
+            new_price = st.number_input("Alert Price ($)", min_value=0.0, step=0.01)
+
+        submitted = st.form_submit_button("Add Alert")
+
+        if submitted:
+            errors = []
+            if not new_ticker:
+                errors.append("Ticker is required.")
+            if new_price <= 0:
+                errors.append("Alert price must be > 0.")
+
+            if errors:
+                for e in errors:
+                    st.error(e)
+            else:
+                date_str = new_date.strftime("%Y-%m-%d")
+                df = alerts_df.copy()
+                # Avoid exact duplicates
+                duplicate = df[
+                    (df["date"] == date_str)
+                    & (df["ticker"].str.upper() == new_ticker)
+                    & (df["alert_price"] == new_price)
+                ]
+                if not duplicate.empty:
+                    st.warning(f"Alert for {new_ticker} on {date_str} at ${new_price:.2f} already exists.")
+                else:
+                    new_row = pd.DataFrame(
+                        {"date": [date_str], "ticker": [new_ticker], "alert_price": [new_price]}
+                    )
+                    df = pd.concat([df, new_row], ignore_index=True)
+                    save_alerts(df)
+                    st.success(f"Added alert: {date_str} | {new_ticker} @ ${new_price:.2f}")
+                    # Refresh alerts_df for this session
+                    alerts_df = df
+
 # Sidebar for settings
 st.sidebar.header("⚙️ Settings")
 
-# Load metrics file
-metrics_file = st.sidebar.file_uploader(
-    "Upload Metrics CSV",
-    type=['csv'],
-    help="Upload a metrics CSV file or use the latest from data/processed"
-)
+# Load metrics file (session, upload, or latest on disk)
+metrics_df = None
 
-if metrics_file:
-    metrics_df = pd.read_csv(metrics_file)
-    metrics_df['date'] = pd.to_datetime(metrics_df['date'])
+if "metrics_df" in st.session_state:
+    metrics_df = st.session_state["metrics_df"]
 else:
-    # Try to load latest metrics file
-    latest_file = get_latest_metrics_file()
-    if latest_file and latest_file.exists():
-        metrics_df = pd.read_csv(latest_file)
-        metrics_df['date'] = pd.to_datetime(metrics_df['date'])
-        st.sidebar.success(f"Loaded: {latest_file.name}")
+    metrics_file = st.sidebar.file_uploader(
+        "Upload Metrics CSV",
+        type=['csv'],
+        help="Upload a metrics CSV file or use the latest from data/processed"
+    )
+
+    if metrics_file:
+        metrics_df = pd.read_csv(metrics_file)
+        metrics_df["date"] = pd.to_datetime(metrics_df["date"])
     else:
-        st.error("No metrics file found. Please upload one or run the data pipeline first.")
-        st.stop()
+        # Try to load latest metrics file
+        latest_file = get_latest_metrics_file()
+        if latest_file and latest_file.exists():
+            metrics_df = pd.read_csv(latest_file)
+            metrics_df["date"] = pd.to_datetime(metrics_df["date"])
+            st.sidebar.success(f"Loaded: {latest_file.name}")
+        else:
+            st.error("No metrics file found. Please upload one or run the data pipeline first.")
+            st.stop()
+
+# IB pipeline controls
+st.sidebar.subheader("⚡ IB Data Pipeline")
+
+if st.sidebar.button("Run IB pipeline for all alerts (new data only)"):
+    with st.spinner("Running IB pipeline via IB Gateway (only new alerts will hit IB)..."):
+        try:
+            new_metrics_df, out_path = run_ib_pipeline(ALERTS_FILE)
+        except Exception as e:
+            st.sidebar.error(f"Pipeline failed: {e}")
+        else:
+            if new_metrics_df is None:
+                st.sidebar.warning("No alerts found in alerts.csv.")
+            else:
+                new_metrics_df["date"] = pd.to_datetime(new_metrics_df["date"])
+                st.session_state["metrics_df"] = new_metrics_df
+                metrics_df = new_metrics_df
+                st.sidebar.success(f"Pipeline complete. Saved: {out_path.name}")
 
 # Settings controls
 st.sidebar.subheader("Trading Parameters")
