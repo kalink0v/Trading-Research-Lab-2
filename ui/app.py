@@ -283,10 +283,22 @@ def create_visualizations(trades_df, daily_stats_df):
     )
     charts['exit_reason'] = fig_exit
     
-    # 7. Stop Loss vs Close Percentage
+    # 7. Stop Loss vs Profit Target vs Close Percentage
     if 'stop_loss_hits' in daily_stats_df.columns:
         daily_stats_df['stop_loss_pct'] = (daily_stats_df['stop_loss_hits'] / daily_stats_df['num_trades'] * 100).fillna(0)
         daily_stats_df['close_pct'] = (daily_stats_df['day_close_hits'] / daily_stats_df['num_trades'] * 100).fillna(0)
+        
+        # Calculate profit target hits percentage
+        if 'profit_target_hits' in daily_stats_df.columns:
+            daily_stats_df['profit_target_pct'] = (daily_stats_df['profit_target_hits'] / daily_stats_df['num_trades'] * 100).fillna(0)
+        else:
+            # Calculate from trades_df if not in daily_stats
+            if 'hit_profit_target' in trades_df.columns:
+                profit_target_by_date = trades_df.groupby(trades_df['date'].dt.date)['hit_profit_target'].sum()
+                daily_stats_df['profit_target_hits'] = daily_stats_df['date'].dt.date.map(profit_target_by_date).fillna(0)
+                daily_stats_df['profit_target_pct'] = (daily_stats_df['profit_target_hits'] / daily_stats_df['num_trades'] * 100).fillna(0)
+            else:
+                daily_stats_df['profit_target_pct'] = 0
         
         fig_stop = go.Figure()
         fig_stop.add_trace(go.Bar(
@@ -297,13 +309,20 @@ def create_visualizations(trades_df, daily_stats_df):
         ))
         fig_stop.add_trace(go.Bar(
             x=daily_stats_df["date"],
+            y=daily_stats_df["profit_target_pct"],
+            name='Profit Target Hit %',
+            marker_color='green',
+            opacity=0.8
+        ))
+        fig_stop.add_trace(go.Bar(
+            x=daily_stats_df["date"],
             y=daily_stats_df["close_pct"],
             name='Closed at day-end %',
-            marker_color='green',
+            marker_color='blue',
             opacity=0.7
         ))
         fig_stop.update_layout(
-            title="Percent of Trades Hitting Stop-loss vs Closing at Day-end",
+            title="Percent of Trades: Stop-loss vs Profit Target vs Closing at Day-end",
             xaxis_title="Date",
             yaxis_title="Percent (%)",
             barmode='group'
@@ -496,12 +515,18 @@ if len(daily_stats_df) > 0:
     else:
         daily_stats_df['stop_loss_hits'] = 0
     
+    if 'profit_target' in exit_reason_counts.columns:
+        daily_stats_df['profit_target_hits'] = exit_reason_counts['profit_target'].values
+    else:
+        daily_stats_df['profit_target_hits'] = 0
+    
     if 'close' in exit_reason_counts.columns:
         daily_stats_df['day_close_hits'] = exit_reason_counts['close'].values
     else:
         daily_stats_df['day_close_hits'] = 0
 else:
     daily_stats_df['stop_loss_hits'] = 0
+    daily_stats_df['profit_target_hits'] = 0
     daily_stats_df['day_close_hits'] = 0
 
 # Summary statistics
@@ -525,13 +550,17 @@ col5.metric("Stop Loss Hits", f"{(trades_df['exit_reason'] == 'stop_loss').sum()
 if total_wins > 0 and total_losses > 0:
     avg_win = trades_df[trades_df['exit_pl'] > 0]['exit_pl'].mean()
     avg_loss = trades_df[trades_df['exit_pl'] < 0]['exit_pl'].mean()
-    bats_ratio = abs(avg_win / avg_loss) if avg_loss != 0 else 0
+    # BATS = Batting Average = Win Rate (percentage of trades that are winners)
+    bats = (total_wins / total_trades * 100) if total_trades > 0 else 0
+    # Win to Loss Ratio = Average Winner / Average Loser
+    win_loss_ratio = abs(avg_win / avg_loss) if avg_loss != 0 else 0
     
     st.subheader("Performance Metrics")
-    col1, col2, col3 = st.columns(3)
+    col1, col2, col3, col4 = st.columns(4)
     col1.metric("Average Winner", f"${avg_win:,.2f}")
     col2.metric("Average Loser", f"${avg_loss:,.2f}")
-    col3.metric("BATS Ratio", f"{bats_ratio:.2f}")
+    col3.metric("BATS (Win Rate)", f"{bats:.1f}%")
+    col4.metric("Win to Loss Ratio", f"{win_loss_ratio:.2f}")
 
 # Visualizations
 st.header("📈 Visualizations")
@@ -575,36 +604,96 @@ with tab7:
 st.header("📌 Per-Ticker Charts + Stats")
 
 raw_index = list_raw_files()
-tickers_available = sorted(trades_df["ticker"].dropna().unique().tolist())
 
-if not tickers_available:
-    st.info("No tickers available in the current dataset.")
+# Get all unique dates from trades_df
+all_dates = sorted(trades_df["date"].dropna().unique(), reverse=True)
+all_dates_str = [pd.to_datetime(d).strftime("%Y-%m-%d") for d in all_dates]
+
+if not all_dates_str:
+    st.info("No dates available in the current dataset.")
 else:
     col_left, col_right = st.columns([1, 2])
 
     with col_left:
-        selected_ticker = st.selectbox("Ticker", tickers_available, index=0)
-
-        # Prefer dates from raw files for the selected ticker; fall back to trade dates
-        raw_dates = []
-        if not raw_index.empty:
-            raw_dates = raw_index.loc[raw_index["ticker"] == selected_ticker, "date"].tolist()
-
-        trade_dates = (
-            trades_df.loc[trades_df["ticker"] == selected_ticker, "date"]
-            .dropna()
-            .astype(str)
-            .tolist()
-        )
-
-        date_options = raw_dates if raw_dates else sorted(set(trade_dates), reverse=True)
-        selected_date = st.selectbox("Date", date_options, index=0) if date_options else None
+        # Check if a date was selected from the table
+        if 'selected_date_from_table' in st.session_state and st.session_state['selected_date_from_table']:
+            default_date = st.session_state['selected_date_from_table']
+            if default_date in all_dates_str:
+                default_date_idx = all_dates_str.index(default_date)
+            else:
+                default_date_idx = 0
+        else:
+            default_date_idx = 0
+        
+        # Date selector comes first
+        selected_date = st.selectbox("Date", all_dates_str, index=default_date_idx) if all_dates_str else None
+        
+        # Filter tickers based on selected date
+        if selected_date:
+            # Convert selected_date to datetime for comparison
+            selected_date_dt = pd.to_datetime(selected_date).date()
+            trades_df_date_dt = pd.to_datetime(trades_df["date"]).dt.date
+            
+            # Get tickers that have trades on the selected date
+            tickers_for_date = sorted(
+                trades_df.loc[trades_df_date_dt == selected_date_dt, "ticker"]
+                .dropna()
+                .unique()
+                .tolist()
+            )
+            
+            # Also check raw files for additional tickers on this date
+            if not raw_index.empty:
+                raw_tickers_for_date = raw_index.loc[raw_index["date"] == selected_date, "ticker"].unique().tolist()
+                # Combine and deduplicate
+                all_tickers_for_date = sorted(list(set(tickers_for_date + raw_tickers_for_date)))
+            else:
+                all_tickers_for_date = tickers_for_date
+            
+            if not all_tickers_for_date:
+                st.warning(f"No tickers found for date {selected_date}")
+                selected_ticker = None
+            else:
+                # Check if a ticker was selected from the table
+                if 'selected_ticker_from_table' in st.session_state and st.session_state['selected_ticker_from_table']:
+                    default_ticker = st.session_state['selected_ticker_from_table']
+                    if default_ticker in all_tickers_for_date:
+                        default_ticker_idx = all_tickers_for_date.index(default_ticker)
+                    else:
+                        default_ticker_idx = 0
+                else:
+                    default_ticker_idx = 0
+                
+                selected_ticker = st.selectbox("Ticker", all_tickers_for_date, index=default_ticker_idx)
+        else:
+            selected_ticker = None
+        
+        # Clear the selection state after using it
+        if 'selected_ticker_from_table' in st.session_state:
+            del st.session_state['selected_ticker_from_table']
+        if 'selected_date_from_table' in st.session_state:
+            del st.session_state['selected_date_from_table']
 
         st.caption("Uses `data/raw/TICKER_YYYY-MM-DD.csv` when available.")
+        
+        # Display alert price for selected ticker and date
+        if selected_date and selected_ticker:
+            # Convert dates to comparable format
+            trades_df_date_str = pd.to_datetime(trades_df["date"]).dt.strftime("%Y-%m-%d")
+            alert_match = trades_df[
+                (trades_df["ticker"] == selected_ticker) & 
+                (trades_df_date_str == selected_date)
+            ]
+            if not alert_match.empty and "alert_price" in alert_match.columns:
+                alert_price_val = alert_match.iloc[0]["alert_price"]
+                st.markdown(f"**Alert Price:** ${alert_price_val:.2f}")
 
     # Per-ticker stats (from trades_df)
-    ticker_trades = trades_df.loc[trades_df["ticker"] == selected_ticker].copy()
-    ticker_trades["exit_pl"] = pd.to_numeric(ticker_trades["exit_pl"], errors="coerce")
+    if selected_ticker:
+        ticker_trades = trades_df.loc[trades_df["ticker"] == selected_ticker].copy()
+        ticker_trades["exit_pl"] = pd.to_numeric(ticker_trades["exit_pl"], errors="coerce")
+    else:
+        ticker_trades = pd.DataFrame()
 
     total_t = len(ticker_trades)
     wins_t = int((ticker_trades["exit_pl"] > 0).sum())
@@ -616,6 +705,21 @@ else:
     stop_hits_t = int((ticker_trades.get("exit_reason") == "stop_loss").sum()) if "exit_reason" in ticker_trades.columns else 0
 
     with col_right:
+        # Use custom CSS to reduce metric font size
+        st.markdown("""
+        <style>
+        .stMetric {
+            font-size: 0.85rem;
+        }
+        .stMetric label {
+            font-size: 0.75rem;
+        }
+        .stMetric [data-testid="stMetricValue"] {
+            font-size: 1.1rem;
+        }
+        </style>
+        """, unsafe_allow_html=True)
+        
         s1, s2, s3, s4, s5 = st.columns(5)
         s1.metric("Trades", f"{total_t:,}")
         s2.metric("Win Rate", f"{win_rate_t:.1f}%")
@@ -624,7 +728,7 @@ else:
         s5.metric("Stop Hits", f"{stop_hits_t:,}")
 
         # Bar chart of trade PnL per day for this ticker
-        if total_t:
+        if selected_ticker and total_t:
             pnl_by_day = ticker_trades.copy()
             pnl_by_day["date"] = pd.to_datetime(pnl_by_day["date"], errors="coerce")
             pnl_by_day = pnl_by_day.dropna(subset=["date"])
@@ -641,16 +745,37 @@ else:
                 color_continuous_scale=["red", "white", "green"],
             )
             st.plotly_chart(fig_ticker_bar, use_container_width=True)
-        else:
+        elif selected_ticker:
             st.info("No trades found for this ticker in the current trades dataset.")
+        else:
+            st.info("Please select a date and ticker to view charts.")
 
         # Raw bars chart (candlesticks)
-        if selected_date and not raw_index.empty:
+        if selected_date and selected_ticker and not raw_index.empty:
             match = raw_index[(raw_index["ticker"] == selected_ticker) & (raw_index["date"] == selected_date)]
             if not match.empty:
                 raw_path = match.iloc[0]["path"]
                 raw_df = load_raw_bars(raw_path)
                 if {"open", "high", "low", "close"}.issubset(raw_df.columns):
+                    # Get alert_price, stop_price, and target_price for this ticker/date
+                    trades_df_date_str = pd.to_datetime(trades_df["date"]).dt.strftime("%Y-%m-%d")
+                    price_match = trades_df[
+                        (trades_df["ticker"] == selected_ticker) & 
+                        (trades_df_date_str == selected_date)
+                    ]
+                    
+                    alert_price_val = None
+                    stop_price_val = None
+                    target_price_val = None
+                    
+                    if not price_match.empty:
+                        if "alert_price" in price_match.columns:
+                            alert_price_val = price_match.iloc[0]["alert_price"]
+                        if "stop_price" in price_match.columns:
+                            stop_price_val = price_match.iloc[0]["stop_price"]
+                        if "target_price" in price_match.columns:
+                            target_price_val = price_match.iloc[0]["target_price"]
+                    
                     fig_candle = go.Figure(
                         data=[
                             go.Candlestick(
@@ -663,6 +788,38 @@ else:
                             )
                         ]
                     )
+                    
+                    # Add horizontal lines for key price levels
+                    if alert_price_val and pd.notna(alert_price_val):
+                        fig_candle.add_hline(
+                            y=alert_price_val,
+                            line_dash="solid",
+                            line_color="white",
+                            line_width=2,
+                            annotation_text=f"Alert: ${alert_price_val:.2f}",
+                            annotation_position="right"
+                        )
+                    
+                    if stop_price_val and pd.notna(stop_price_val):
+                        fig_candle.add_hline(
+                            y=stop_price_val,
+                            line_dash="dash",
+                            line_color="red",
+                            line_width=2,
+                            annotation_text=f"Stop: ${stop_price_val:.2f}",
+                            annotation_position="right"
+                        )
+                    
+                    if target_price_val and pd.notna(target_price_val):
+                        fig_candle.add_hline(
+                            y=target_price_val,
+                            line_dash="dot",
+                            line_color="green",
+                            line_width=2,
+                            annotation_text=f"Target: ${target_price_val:.2f}",
+                            annotation_position="right"
+                        )
+                    
                     fig_candle.update_layout(
                         title=f"{selected_ticker} {selected_date} (Premarket + RTH) - 5m Candles",
                         xaxis_title="Time",
@@ -684,10 +841,73 @@ st.header("📋 Data Tables")
 tab_data1, tab_data2 = st.tabs(["Trades Detail", "Daily Statistics"])
 
 with tab_data1:
-    st.dataframe(trades_df, use_container_width=True, height=400)
+    # Reorder columns for better readability
+    preferred_order = [
+        "date", "ticker", "alert_price", "stop_price", "target_price",
+        "premarket_low", "premarket_high", "open", "high", "low", "close",
+        "exit_reason", "exit_pl"
+    ]
     
-    # Download button
-    csv = trades_df.to_csv(index=False)
+    # Get all columns from trades_df
+    all_columns = trades_df.columns.tolist()
+    
+    # Build ordered column list: preferred columns first, then remaining columns
+    ordered_columns = []
+    for col in preferred_order:
+        if col in all_columns:
+            ordered_columns.append(col)
+    
+    # Add remaining columns that weren't in preferred_order
+    for col in all_columns:
+        if col not in ordered_columns:
+            ordered_columns.append(col)
+    
+    # Create reordered dataframe
+    trades_df_ordered = trades_df[ordered_columns].copy()
+    
+    # Add a selection column with checkboxes for each row
+    trades_df_ordered['_select'] = False
+    
+    st.caption("💡 Check a row in the 'Select' column to view it in the Per-Ticker Charts + Stats section above")
+    
+    # Get list of data columns (exclude the selection column)
+    data_columns = [col for col in trades_df_ordered.columns if col != '_select']
+    
+    # Display with data_editor for selection capability
+    edited_df = st.data_editor(
+        trades_df_ordered,
+        use_container_width=True,
+        height=400,
+        hide_index=True,
+        disabled=data_columns,  # Make only data columns read-only, not the selection column
+        column_config={
+            "_select": st.column_config.CheckboxColumn(
+                "Select",
+                help="Check this row to view in Per-Ticker section above",
+                default=False,
+            )
+        }
+    )
+    
+    # Check if any row was selected
+    if "_select" in edited_df.columns:
+        selected_rows = edited_df[edited_df["_select"] == True]
+        if not selected_rows.empty:
+            # Get the first selected row
+            selected_row = selected_rows.iloc[0]
+            # Store in session state to update Per-Ticker section
+            st.session_state['selected_ticker_from_table'] = selected_row.get('ticker', None)
+            st.session_state['selected_date_from_table'] = pd.to_datetime(selected_row.get('date', None)).strftime('%Y-%m-%d') if pd.notna(selected_row.get('date', None)) else None
+            
+            # Show confirmation
+            if st.session_state.get('selected_ticker_from_table') and st.session_state.get('selected_date_from_table'):
+                st.success(f"Selected: {st.session_state['selected_ticker_from_table']} on {st.session_state['selected_date_from_table']} - Scroll up to see Per-Ticker section")
+    
+    # Remove the selection column for display
+    display_df = trades_df_ordered.drop(columns=['_select'], errors='ignore')
+    
+    # Download button (use original dataframe without selection column)
+    csv = display_df.to_csv(index=False)
     st.download_button(
         label="📥 Download Trades CSV",
         data=csv,

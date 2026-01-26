@@ -11,6 +11,9 @@ METRICS_FILE = Path(
 
 OUTPUT_FILE = METRICS_FILE.parent / "trades_detailed.csv"
 
+BASE_DIR = Path(__file__).parent.parent
+RAW_DIR = BASE_DIR / "data" / "raw"
+
 PL_COLUMNS = [
     "premarket_high_pl",
     "premarket_low_pl",
@@ -42,42 +45,113 @@ def load_metrics(path: Path) -> pd.DataFrame:
 # COMPUTE EXIT FLAGS AND PRICES
 # =========================
 
+def find_entry_bar(raw_bars_df: pd.DataFrame, alert_price: float) -> int:
+    """
+    Find the first bar where entry is possible (price hits or crosses alert_price).
+    For short trades: entry happens when price first reaches or goes above alert_price.
+    
+    Returns the index of the entry bar, or None if alert_price is never hit.
+    """
+    if raw_bars_df.empty:
+        return None
+    
+    # For short trades: we can enter when price first reaches or goes above alert_price
+    # Check if high >= alert_price (price touched or exceeded alert_price in this bar)
+    entry_mask = raw_bars_df["high"] >= alert_price
+    
+    if entry_mask.any():
+        entry_idx = raw_bars_df[entry_mask].index[0]
+        return entry_idx
+    
+    return None
+
+
 def compute_exit_flags(df: pd.DataFrame, stop_loss_pct=STOP_LOSS_PCT, profit_target_pct=PROFIT_TARGET_PCT) -> pd.DataFrame:
     """
     Adds per-trade info:
-    - hit_stop_loss: True if intraday high exceeds alert price + stop_loss_pct
-    - hit_profit_target: True if intraday low meets profit target (optional)
+    - hit_stop_loss: True if price hits stop AFTER entry
+    - hit_profit_target: True if price hits profit target AFTER entry
     - exit_reason: 'stop_loss', 'profit_target', or 'close'
     - exit_price: actual exit price for the trade
     - exit_pl: realized PnL for the trade
+    
+    Now uses raw bar data to find entry bar first, then checks exits only after entry.
     """
     df = df.copy()
 
-    # Use premarket extremes if available (so stops can trigger in premarket too)
-    high_cols = [c for c in ["high", "premarket_high"] if c in df.columns]
-    low_cols = [c for c in ["low", "premarket_low"] if c in df.columns]
-
-    if not high_cols:
-        raise KeyError("compute_exit_flags requires at least a 'high' column (and optionally 'premarket_high').")
-    if not low_cols:
-        raise KeyError("compute_exit_flags requires at least a 'low' column (and optionally 'premarket_low').")
-
-    df["effective_high"] = df[high_cols].max(axis=1, skipna=True)
-    df["effective_low"] = df[low_cols].min(axis=1, skipna=True)
-
-    # STOP LOSS: short trades (trigger if price moves against us)
-    df["hit_stop_loss"] = (df["effective_high"] - df["alert_price"]) / df["alert_price"] * 100 >= stop_loss_pct
-
-    # STOP PRICE
+    # Calculate stop and target prices
     df["stop_price"] = df["alert_price"] * (1 + stop_loss_pct/100)
-
-    # PROFIT TARGET: optional
+    
     if profit_target_pct is not None:
-        df["hit_profit_target"] = (df["alert_price"] - df["effective_low"]) / df["alert_price"] * 100 >= profit_target_pct
         df["target_price"] = df["alert_price"] * (1 - profit_target_pct/100)
     else:
-        df["hit_profit_target"] = False
         df["target_price"] = None
+
+    # Initialize exit flags
+    df["hit_stop_loss"] = False
+    df["hit_profit_target"] = False
+    df["entry_bar_time"] = None
+
+    # Process each row to find entry and check exits
+    for idx, row in df.iterrows():
+        ticker = row["ticker"]
+        date_str = pd.to_datetime(row["date"]).strftime("%Y-%m-%d")
+        alert_price = row["alert_price"]
+        stop_price = row["stop_price"]
+        target_price = row.get("target_price")
+        
+        # Try to load raw bars for this ticker/date
+        raw_path = RAW_DIR / f"{ticker.upper()}_{date_str}.csv"
+        
+        if raw_path.exists():
+            try:
+                raw_bars = pd.read_csv(raw_path)
+                raw_bars["date"] = pd.to_datetime(raw_bars["date"], errors="coerce")
+                raw_bars = raw_bars.dropna(subset=["date"]).sort_values("date").reset_index(drop=True)
+                
+                # Find entry bar (first bar where price hits alert_price)
+                entry_idx = find_entry_bar(raw_bars, alert_price)
+                
+                if entry_idx is not None:
+                    # Entry found - check exits only AFTER entry
+                    df.at[idx, "entry_bar_time"] = raw_bars.iloc[entry_idx]["date"]
+                    
+                    # Get bars after entry
+                    bars_after_entry = raw_bars.iloc[entry_idx + 1:] if entry_idx + 1 < len(raw_bars) else pd.DataFrame()
+                    
+                    if not bars_after_entry.empty:
+                        # Check stop loss: price goes above stop_price AFTER entry
+                        hit_stop = (bars_after_entry["high"] > stop_price).any()
+                        df.at[idx, "hit_stop_loss"] = hit_stop
+                        
+                        # Check profit target: price goes below target_price AFTER entry (if target exists)
+                        if target_price and pd.notna(target_price):
+                            hit_target = (bars_after_entry["low"] < target_price).any()
+                            df.at[idx, "hit_profit_target"] = hit_target
+                else:
+                    # Alert price never hit - no entry, so no exits possible
+                    df.at[idx, "hit_stop_loss"] = False
+                    df.at[idx, "hit_profit_target"] = False
+                    
+            except Exception as e:
+                print(f"Warning: Could not process raw bars for {ticker} on {date_str}: {e}")
+                # Fall back to old logic
+                pass
+        
+        # Fallback: if no raw bars or error, use aggregated metrics (old logic)
+        if pd.isna(df.at[idx, "entry_bar_time"]):
+            high_cols = [c for c in ["high", "premarket_high"] if c in df.columns]
+            low_cols = [c for c in ["low", "premarket_low"] if c in df.columns]
+            
+            if high_cols and low_cols:
+                effective_high = df.loc[idx, high_cols].max(skipna=True)
+                effective_low = df.loc[idx, low_cols].min(skipna=True)
+                
+                # Old logic: check if price hit levels (assumes entry at alert_price)
+                df.at[idx, "hit_stop_loss"] = effective_high >= stop_price
+                
+                if target_price and pd.notna(target_price):
+                    df.at[idx, "hit_profit_target"] = effective_low <= target_price
 
     # Determine exit reason
     df["exit_reason"] = df.apply(
@@ -91,7 +165,7 @@ def compute_exit_flags(df: pd.DataFrame, stop_loss_pct=STOP_LOSS_PCT, profit_tar
         if row["exit_reason"] == "stop_loss":
             return row["stop_price"]
         elif row["exit_reason"] == "profit_target":
-            return row["target_price"]
+            return row.get("target_price", row["close"])
         else:
             return row["close"]
 

@@ -39,7 +39,10 @@ daily_stats = df.groupby(df["date"].dt.date).agg(
     day_close_hits=("exit_reason", lambda x: (x == "close").sum())
 ).reset_index()
 
-daily_stats["bats"] = daily_stats["avg_win"] / daily_stats["avg_loss"].abs()
+# BATS = Batting Average = Win Rate (percentage of trades that are winners)
+daily_stats["bats"] = (daily_stats["num_wins"] / daily_stats["num_trades"] * 100).fillna(0)
+# Win to Loss Ratio = Average Winner / Average Loser
+daily_stats["win_loss_ratio"] = (daily_stats["avg_win"] / daily_stats["avg_loss"].abs()).fillna(0)
 daily_stats["stop_loss_pct"] = daily_stats["stop_loss_hits"] / daily_stats["num_trades"] * 100
 daily_stats["close_pct"] = daily_stats["day_close_hits"] / daily_stats["num_trades"] * 100
 

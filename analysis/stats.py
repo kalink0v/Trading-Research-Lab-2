@@ -51,7 +51,10 @@ def compute_daily_stats(df: pd.DataFrame) -> pd.DataFrame:
         num_losses = len(losses)
         avg_win = wins["exit_pl"].mean() if num_wins > 0 else 0
         avg_loss = losses["exit_pl"].mean() if num_losses > 0 else 0
-        bats = abs(avg_win / avg_loss) if avg_loss != 0 else None
+        # BATS = Batting Average = Win Rate (percentage of trades that are winners)
+        bats = (num_wins / num_trades * 100) if num_trades > 0 else 0
+        # Win to Loss Ratio = Average Winner / Average Loser
+        win_loss_ratio = abs(avg_win / avg_loss) if avg_loss != 0 else None
         net_pl = g["exit_pl"].sum()
 
         daily_stats.append({
@@ -62,6 +65,7 @@ def compute_daily_stats(df: pd.DataFrame) -> pd.DataFrame:
             "avg_win": avg_win,
             "avg_loss": avg_loss,
             "bats": bats,
+            "win_loss_ratio": win_loss_ratio,
             "net_pl": net_pl
         })
 
