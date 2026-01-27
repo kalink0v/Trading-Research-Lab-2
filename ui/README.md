@@ -4,30 +4,85 @@ Interactive web dashboard for visualizing trading strategy performance and adjus
 
 ## Quick Start
 
-1. **Install dependencies** (if not already installed):
-```bash
-pip install -r ../requirements.txt
-```
+### First Time Setup
 
-2. **Launch the UI**:
-
-   **Windows:**
-   ```bash
-   run_ui.bat
+1. **Create and activate virtual environment** (if not already done):
+   
+   **Windows (PowerShell):**
+   ```powershell
+   # From project root
+   python -m venv .venv
+   .\.venv\Scripts\Activate.ps1
    ```
-
+   
    **Linux/Mac:**
    ```bash
-   chmod +x run_ui.sh
-   ./run_ui.sh
+   python3 -m venv .venv
+   source .venv/bin/activate
    ```
 
-   **Or directly:**
+2. **Install dependencies**:
    ```bash
-   streamlit run app.py
+   pip install -r ../requirements.txt
    ```
+
+### Launch the UI
+
+**Important:** Always activate your virtual environment before running the UI.
+
+**Windows (PowerShell) - Recommended:**
+```powershell
+# From project root, activate virtual environment
+.\.venv\Scripts\Activate.ps1
+
+# Navigate to ui directory
+cd ui
+
+# Run Streamlit
+streamlit run app.py
+```
+
+**Windows (Alternative - Direct):**
+```powershell
+# Use virtual environment's Python directly (from project root)
+.\.venv\Scripts\python.exe -m streamlit run ui/app.py
+```
+
+**Windows (Batch Script):**
+```bash
+ui\run_ui.bat
+```
+*Note: May need to be updated to use virtual environment's Python.*
+
+**Linux/Mac:**
+```bash
+# Activate virtual environment
+source .venv/bin/activate
+
+# Run Streamlit
+cd ui
+streamlit run app.py
+```
+
+**Or using the shell script:**
+```bash
+chmod +x ui/run_ui.sh
+./ui/run_ui.sh
+```
 
 3. **Open your browser** - Streamlit will automatically open at `http://localhost:8501`
+
+### Troubleshooting
+
+**"streamlit: command not found" or "ModuleNotFoundError: No module named 'streamlit'"**
+
+This means Streamlit is not installed or the virtual environment is not activated.
+
+**Solution:**
+1. Activate your virtual environment: `.\.venv\Scripts\Activate.ps1` (Windows) or `source .venv/bin/activate` (Linux/Mac)
+2. Install dependencies: `pip install -r requirements.txt`
+3. Verify installation: `pip list | grep streamlit`
+4. Run using virtual environment's Python: `.\.venv\Scripts\python.exe -m streamlit run ui/app.py`
 
 ## Features
 

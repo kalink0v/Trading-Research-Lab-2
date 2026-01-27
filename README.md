@@ -64,17 +64,57 @@ Trading-Research-Lab-2/
 
 ## Requirements
 
-- Python 3.x
+- Python 3.8 or higher
+- Virtual environment (recommended)
 - ib_insync (Interactive Brokers API wrapper)
 - pandas
 - matplotlib / plotly (for visualizations)
+- streamlit (for web UI)
 
-## Setup
+## Initial Setup (First Time)
 
-1. Install dependencies:
+When cloning this repository to a new PC, follow these steps:
+
+### 1. Create a Virtual Environment
+
+**Windows (PowerShell):**
+```powershell
+python -m venv .venv
+```
+
+**Linux/Mac:**
+```bash
+python3 -m venv .venv
+```
+
+### 2. Activate the Virtual Environment
+
+**Windows (PowerShell):**
+```powershell
+.\.venv\Scripts\Activate.ps1
+```
+
+**Windows (Command Prompt):**
+```cmd
+.venv\Scripts\activate.bat
+```
+
+**Linux/Mac:**
+```bash
+source .venv/bin/activate
+```
+
+### 3. Install Dependencies
+
+Once the virtual environment is activated, install all required packages:
+
 ```bash
 pip install -r requirements.txt
 ```
+
+**Note:** The virtual environment (`.venv` folder) is not included in Git (by design). Each user must create their own virtual environment and install dependencies. This ensures a clean, isolated environment for the project.
+
+## Setup
 
 2. Configure IB connection in `ib/ib_data_fetcher.py`:
    - `IB_HOST`: Default '127.0.0.1'
@@ -85,6 +125,7 @@ pip install -r requirements.txt
 
 4. Run the pipeline:
 ```bash
+# Make sure virtual environment is activated
 cd ib
 python main.py
 ```
@@ -95,27 +136,61 @@ cd analysis
 python stats.py
 ```
 
+**Note:** Always ensure your virtual environment is activated when running Python scripts. If you see import errors, activate the virtual environment first.
+
 ## Web UI Dashboard
 
 The project includes an interactive Streamlit dashboard for visualizing results and adjusting trading parameters.
 
 ### Launch the UI:
 
-**Windows:**
+**Important:** Make sure your virtual environment is activated before running the UI.
+
+**Windows (PowerShell) - Recommended:**
+```powershell
+# Activate virtual environment first
+.\.venv\Scripts\Activate.ps1
+
+# Then run Streamlit
+streamlit run ui/app.py
+```
+
+**Windows (Alternative - Direct):**
+```powershell
+# Use virtual environment's Python directly
+.\.venv\Scripts\python.exe -m streamlit run ui/app.py
+```
+
+**Windows (Batch Script):**
 ```bash
 ui\run_ui.bat
 ```
+*Note: The batch script may need to be updated to use the virtual environment's Python.*
 
 **Linux/Mac:**
+```bash
+# Activate virtual environment first
+source .venv/bin/activate
+
+# Then run Streamlit
+streamlit run ui/app.py
+```
+
+**Or using the shell script:**
 ```bash
 chmod +x ui/run_ui.sh
 ./ui/run_ui.sh
 ```
 
-**Or directly:**
-```bash
-streamlit run ui/app.py
-```
+### Troubleshooting
+
+**Issue:** `streamlit: command not found` or `ModuleNotFoundError: No module named 'streamlit'`
+
+**Solution:** 
+1. Make sure you've created and activated the virtual environment (see Initial Setup above)
+2. Verify Streamlit is installed: `pip list | grep streamlit`
+3. If not installed, run: `pip install -r requirements.txt`
+4. Always activate the virtual environment before running commands, or use the virtual environment's Python directly: `.\.venv\Scripts\python.exe -m streamlit run ui/app.py`
 
 ### UI Features:
 
