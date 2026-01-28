@@ -34,17 +34,14 @@ ENV/
 *~
 .DS_Store
 
-# Data files (keep structure but ignore large/processed data)
-data/processed/old/
-data/processed/*.csv
-!data/processed/.gitkeep
-data/raw/*.csv
-!data/raw/.gitkeep
+# Data files
+# Previously most CSVs under data/ were ignored to keep the repo small.
+# Now we want the full data folder (raw + processed) in Git so the web app
+# can run on a fresh machine without needing IB to refetch everything.
+#
+# If you later want to exclude very old archives, you can add a more
+# specific ignore rule like data/processed/old/ or a date-based pattern.
 
-# Keep sample structure
-!data/processed/stats_summary.csv
-!data/processed/daily_stats_summary.csv
-!data/processed/trades_detailed.csv
 
 # Jupyter Notebook
 .ipynb_checkpoints

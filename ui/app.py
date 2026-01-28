@@ -15,6 +15,10 @@ BASE_DIR = Path(__file__).parent.parent
 sys.path.insert(0, str(BASE_DIR))
 
 # Import functions (lazy-load IB imports to avoid event loop issues)
+# Force reload to pick up changes during development
+import importlib
+import ib.trades_report
+importlib.reload(ib.trades_report)
 from ib.trades_report import compute_exit_flags
 from analysis.stats import compute_trade_flags, compute_daily_stats
 
@@ -154,7 +158,7 @@ def load_raw_bars(raw_path: str) -> pd.DataFrame:
             df[c] = pd.to_numeric(df[c], errors="coerce")
     return df.dropna(subset=["date"])
 
-def recalculate_trades(metrics_df, stop_loss_pct, position_value, profit_target_pct=None):
+def recalculate_trades(metrics_df, stop_loss_pct, position_value, profit_target_pct=None, min_liquidity_ratio=10.0):
     """Recalculate trades with new parameters"""
     import math
     
@@ -181,8 +185,8 @@ def recalculate_trades(metrics_df, stop_loss_pct, position_value, profit_target_
             # For short trades: P/L = (alert_price - exit_price) * shares
             metrics_df[pl_col] = (metrics_df['alert_price'] - metrics_df[price_col]) * metrics_df['shares']
     
-    # Compute exit flags with new stop loss
-    trades_df = compute_exit_flags(metrics_df, stop_loss_pct, profit_target_pct)
+    # Compute exit flags with new stop loss and liquidity ratio
+    trades_df = compute_exit_flags(metrics_df, stop_loss_pct, profit_target_pct, min_liquidity_ratio)
     
     return trades_df
 
@@ -483,19 +487,46 @@ if use_profit_target:
         help="Percentage profit target for taking profits"
     )
 
+# Liquidity settings
+st.sidebar.subheader("Liquidity Filter")
+min_liquidity_ratio = st.sidebar.number_input(
+    "Min Liquidity Ratio",
+    min_value=1.0,
+    max_value=100.0,
+    value=10.0,
+    step=1.0,
+    help="Entry candle volume must be at least this multiple of position shares for a valid trade"
+)
+
+filter_by_liquidity = st.sidebar.checkbox(
+    "Only show trades with sufficient liquidity",
+    value=False,
+    help="Filter out trades where entry candle volume < min liquidity ratio × shares"
+)
+
 # Recalculate button
 recalculate = st.sidebar.button("🔄 Recalculate Trades", type="primary")
 
 # Main content
 if recalculate or 'trades_df' not in st.session_state:
     with st.spinner("Recalculating trades with new parameters..."):
-        trades_df = recalculate_trades(metrics_df, stop_loss_pct, position_value, profit_target_pct)
+        trades_df = recalculate_trades(metrics_df, stop_loss_pct, position_value, profit_target_pct, min_liquidity_ratio)
         st.session_state['trades_df'] = trades_df
         st.session_state['stop_loss_pct'] = stop_loss_pct
         st.session_state['position_value'] = position_value
         st.session_state['profit_target_pct'] = profit_target_pct
+        st.session_state['min_liquidity_ratio'] = min_liquidity_ratio
 
-trades_df = st.session_state.get('trades_df', recalculate_trades(metrics_df, stop_loss_pct, position_value, profit_target_pct))
+trades_df = st.session_state.get('trades_df', recalculate_trades(metrics_df, stop_loss_pct, position_value, profit_target_pct, min_liquidity_ratio))
+
+# Apply liquidity filter if enabled
+if filter_by_liquidity:
+    trades_df_filtered = trades_df[trades_df['sufficient_liquidity'] == True].copy()
+else:
+    trades_df_filtered = trades_df.copy()
+
+# Use filtered dataframe for display
+trades_df = trades_df_filtered
 
 # Compute daily stats
 trades_df_with_flags = compute_trade_flags(trades_df)
@@ -561,6 +592,58 @@ if total_wins > 0 and total_losses > 0:
     col2.metric("Average Loser", f"${avg_loss:,.2f}")
     col3.metric("BATS (Win Rate)", f"{bats:.1f}%")
     col4.metric("Win to Loss Ratio", f"{win_loss_ratio:.2f}")
+
+# Liquidity metrics
+if 'sufficient_liquidity' in trades_df.columns:
+    st.subheader("📊 Liquidity Metrics")
+    
+    # Count trades with/without sufficient liquidity
+    trades_with_liquidity_data = trades_df[trades_df['liquidity_ratio'].notna()]
+    total_with_data = len(trades_with_liquidity_data)
+    
+    if total_with_data > 0:
+        sufficient_liq_count = (trades_with_liquidity_data['sufficient_liquidity'] == True).sum()
+        insufficient_liq_count = (trades_with_liquidity_data['sufficient_liquidity'] == False).sum()
+        avg_liquidity_ratio = trades_with_liquidity_data['liquidity_ratio'].mean()
+        median_liquidity_ratio = trades_with_liquidity_data['liquidity_ratio'].median()
+        
+        # Calculate P&L for liquid vs illiquid trades
+        liquid_trades = trades_with_liquidity_data[trades_with_liquidity_data['sufficient_liquidity'] == True]
+        illiquid_trades = trades_with_liquidity_data[trades_with_liquidity_data['sufficient_liquidity'] == False]
+        
+        liquid_pl = liquid_trades['exit_pl'].sum() if len(liquid_trades) > 0 else 0
+        illiquid_pl = illiquid_trades['exit_pl'].sum() if len(illiquid_trades) > 0 else 0
+        
+        liquid_win_rate = (liquid_trades['exit_pl'] > 0).mean() * 100 if len(liquid_trades) > 0 else 0
+        illiquid_win_rate = (illiquid_trades['exit_pl'] > 0).mean() * 100 if len(illiquid_trades) > 0 else 0
+        
+        col1, col2, col3, col4, col5 = st.columns(5)
+        col1.metric(
+            "Sufficient Liquidity", 
+            f"{sufficient_liq_count:,}", 
+            f"{sufficient_liq_count/total_with_data*100:.1f}%" if total_with_data > 0 else "0%"
+        )
+        col2.metric(
+            "Insufficient Liquidity", 
+            f"{insufficient_liq_count:,}",
+            f"{insufficient_liq_count/total_with_data*100:.1f}%" if total_with_data > 0 else "0%"
+        )
+        col3.metric("Avg Liquidity Ratio", f"{avg_liquidity_ratio:.1f}x")
+        col4.metric("Median Liquidity Ratio", f"{median_liquidity_ratio:.1f}x")
+        col5.metric("Min Required", f"{min_liquidity_ratio:.0f}x")
+        
+        # Show P&L comparison
+        st.markdown("**P&L Comparison by Liquidity:**")
+        col1, col2, col3, col4 = st.columns(4)
+        col1.metric("Liquid Trades P&L", f"${liquid_pl:,.2f}", f"{len(liquid_trades)} trades")
+        col2.metric("Liquid Win Rate", f"{liquid_win_rate:.1f}%")
+        col3.metric("Illiquid Trades P&L", f"${illiquid_pl:,.2f}", f"{len(illiquid_trades)} trades")
+        col4.metric("Illiquid Win Rate", f"{illiquid_win_rate:.1f}%")
+        
+        if filter_by_liquidity:
+            st.info(f"🔍 Currently filtering: showing only {sufficient_liq_count} trades with sufficient liquidity (≥{min_liquidity_ratio:.0f}x volume)")
+    else:
+        st.warning("No liquidity data available. Run the IB pipeline to fetch raw bar data with volume.")
 
 # Visualizations
 st.header("📈 Visualizations")
@@ -676,7 +759,7 @@ else:
 
         st.caption("Uses `data/raw/TICKER_YYYY-MM-DD.csv` when available.")
         
-        # Display alert price for selected ticker and date
+        # Display alert price and trade details for selected ticker and date
         if selected_date and selected_ticker:
             # Convert dates to comparable format
             trades_df_date_str = pd.to_datetime(trades_df["date"]).dt.strftime("%Y-%m-%d")
@@ -684,9 +767,45 @@ else:
                 (trades_df["ticker"] == selected_ticker) & 
                 (trades_df_date_str == selected_date)
             ]
-            if not alert_match.empty and "alert_price" in alert_match.columns:
-                alert_price_val = alert_match.iloc[0]["alert_price"]
-                st.markdown(f"**Alert Price:** ${alert_price_val:.2f}")
+            if not alert_match.empty:
+                trade_row = alert_match.iloc[0]
+                
+                # Alert Price
+                if "alert_price" in trade_row and pd.notna(trade_row["alert_price"]):
+                    st.markdown(f"**Alert Price:** ${trade_row['alert_price']:.2f}")
+                
+                # Exit Price
+                if "exit_price" in trade_row and pd.notna(trade_row["exit_price"]):
+                    st.markdown(f"**Exit Price:** ${trade_row['exit_price']:.2f}")
+                
+                # Exit Reason
+                if "exit_reason" in trade_row and pd.notna(trade_row["exit_reason"]):
+                    exit_reason = trade_row['exit_reason']
+                    reason_color = "🔴" if exit_reason == "stop_loss" else ("🟢" if exit_reason == "profit_target" else "🔵")
+                    st.markdown(f"**Exit Reason:** {reason_color} {exit_reason}")
+                
+                # Entry Volume (5min candle)
+                if "entry_volume" in trade_row and pd.notna(trade_row["entry_volume"]):
+                    entry_vol = int(trade_row['entry_volume'])
+                    st.markdown(f"**Entry Candle Volume:** {entry_vol:,}")
+                
+                # Dollar loss from position to high of day (high_pl is negative for short when price goes up)
+                if "high_pl" in trade_row and pd.notna(trade_row["high_pl"]):
+                    high_pl = trade_row['high_pl']
+                    # For shorts: high_pl is the P/L if exited at high (negative = loss)
+                    st.markdown(f"**P/L at High of Day:** ${high_pl:,.2f}")
+                
+                # Dollar profit from position to low of day (low_pl is positive for short when price goes down)
+                if "low_pl" in trade_row and pd.notna(trade_row["low_pl"]):
+                    low_pl = trade_row['low_pl']
+                    # For shorts: low_pl is the P/L if exited at low (positive = profit)
+                    st.markdown(f"**P/L at Low of Day:** ${low_pl:,.2f}")
+                
+                # Exit P/L (realized profit/loss)
+                if "exit_pl" in trade_row and pd.notna(trade_row["exit_pl"]):
+                    exit_pl = trade_row['exit_pl']
+                    pl_color = "🟢" if exit_pl > 0 else ("🔴" if exit_pl < 0 else "⚪")
+                    st.markdown(f"**Exit P/L:** {pl_color} ${exit_pl:,.2f}")
 
     # Per-ticker stats (from trades_df)
     if selected_ticker:
@@ -845,7 +964,8 @@ with tab_data1:
     preferred_order = [
         "date", "ticker", "alert_price", "stop_price", "target_price",
         "premarket_low", "premarket_high", "open", "high", "low", "close",
-        "exit_reason", "exit_pl"
+        "exit_reason", "exit_pl",
+        "entry_volume", "liquidity_ratio", "sufficient_liquidity"
     ]
     
     # Get all columns from trades_df

@@ -27,6 +27,8 @@ PL_COLUMNS = [
 STOP_LOSS_PCT = 200.0        # % move against short to trigger stop
 PROFIT_TARGET_PCT = None     # Optional, e.g., 35.0 for 35% profit
 
+# Liquidity requirement: entry candle volume must be at least this multiple of position size
+MIN_LIQUIDITY_RATIO = 10.0   # Volume in entry candle mus
 
 # =========================
 # LOAD METRICS
@@ -66,7 +68,7 @@ def find_entry_bar(raw_bars_df: pd.DataFrame, alert_price: float) -> int:
     return None
 
 
-def compute_exit_flags(df: pd.DataFrame, stop_loss_pct=STOP_LOSS_PCT, profit_target_pct=PROFIT_TARGET_PCT) -> pd.DataFrame:
+def compute_exit_flags(df: pd.DataFrame, stop_loss_pct=STOP_LOSS_PCT, profit_target_pct=PROFIT_TARGET_PCT, min_liquidity_ratio=MIN_LIQUIDITY_RATIO) -> pd.DataFrame:
     """
     Adds per-trade info:
     - hit_stop_loss: True if price hits stop AFTER entry
@@ -74,6 +76,9 @@ def compute_exit_flags(df: pd.DataFrame, stop_loss_pct=STOP_LOSS_PCT, profit_tar
     - exit_reason: 'stop_loss', 'profit_target', or 'close'
     - exit_price: actual exit price for the trade
     - exit_pl: realized PnL for the trade
+    - entry_volume: volume in the entry candle
+    - liquidity_ratio: entry_volume / shares (how many times the position could be filled)
+    - sufficient_liquidity: True if liquidity_ratio >= min_liquidity_ratio
     
     Now uses raw bar data to find entry bar first, then checks exits only after entry.
     """
@@ -91,6 +96,11 @@ def compute_exit_flags(df: pd.DataFrame, stop_loss_pct=STOP_LOSS_PCT, profit_tar
     df["hit_stop_loss"] = False
     df["hit_profit_target"] = False
     df["entry_bar_time"] = None
+   
+    # Initialize liquidity metrics
+    df["entry_volume"] = None
+    df["liquidity_ratio"] = None
+    df["sufficient_liquidity"] = None
 
     # Process each row to find entry and check exits
     for idx, row in df.iterrows():
@@ -99,7 +109,8 @@ def compute_exit_flags(df: pd.DataFrame, stop_loss_pct=STOP_LOSS_PCT, profit_tar
         alert_price = row["alert_price"]
         stop_price = row["stop_price"]
         target_price = row.get("target_price")
-        
+        shares = row.get("shares", 1)
+
         # Try to load raw bars for this ticker/date
         raw_path = RAW_DIR / f"{ticker.upper()}_{date_str}.csv"
         
@@ -114,8 +125,22 @@ def compute_exit_flags(df: pd.DataFrame, stop_loss_pct=STOP_LOSS_PCT, profit_tar
                 
                 if entry_idx is not None:
                     # Entry found - check exits only AFTER entry
-                    df.at[idx, "entry_bar_time"] = raw_bars.iloc[entry_idx]["date"]
+                    entry_bar = raw_bars.iloc[entry_idx]
+                    df.at[idx, "entry_bar_time"] = entry_bar["date"]
                     
+                    # Capture entry volume and compute liquidity metrics
+                    if "volume" in raw_bars.columns:
+                        entry_volume = entry_bar["volume"]
+                        df.at[idx, "entry_volume"] = entry_volume
+                        
+                        # Compute liquidity ratio (entry volume / shares)
+                        if shares and shares > 0:
+                            liquidity_ratio = entry_volume / shares
+                            df.at[idx, "liquidity_ratio"] = liquidity_ratio
+                            df.at[idx, "sufficient_liquidity"] = liquidity_ratio >= min_liquidity_ratio
+                        else:
+                            df.at[idx, "liquidity_ratio"] = None
+                            df.at[idx, "sufficient_liquidity"] = None
                     # Get bars after entry
                     bars_after_entry = raw_bars.iloc[entry_idx + 1:] if entry_idx + 1 < len(raw_bars) else pd.DataFrame()
                     
@@ -132,7 +157,10 @@ def compute_exit_flags(df: pd.DataFrame, stop_loss_pct=STOP_LOSS_PCT, profit_tar
                     # Alert price never hit - no entry, so no exits possible
                     df.at[idx, "hit_stop_loss"] = False
                     df.at[idx, "hit_profit_target"] = False
-                    
+                    df.at[idx, "entry_volume"] = None
+                    df.at[idx, "liquidity_ratio"] = None
+                    df.at[idx, "sufficient_liquidity"] = None
+
             except Exception as e:
                 print(f"Warning: Could not process raw bars for {ticker} on {date_str}: {e}")
                 # Fall back to old logic
@@ -195,7 +223,8 @@ def main():
         "open", "high", "low", "close",
         "open_pl", "high_pl", "low_pl", "close_pl",
         "hit_stop_loss", "hit_profit_target", "exit_reason",
-        "exit_price", "exit_pl"
+        "exit_price", "exit_pl",
+        "entry_volume", "liquidity_ratio", "sufficient_liquidity"
     ]
 
     df_out = df[cols]
